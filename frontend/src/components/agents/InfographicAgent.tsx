@@ -121,9 +121,14 @@ export const InfographicAgent = forwardRef<AgentRef, AgentProps>(({ content }, r
         }
 
         // Split by 'infographic' keyword at the start of a line
-        const splitBlocks = extracted.split(/(?=^infographic\s)/m)
+        // Use simpler approach: split by newline followed by 'infographic '
+        const splitBlocks = extracted
+            .split(/\n(?=infographic )/)
             .map(b => b.trim())
             .filter(b => b.startsWith('infographic'));
+
+        // Debug: log parsed blocks
+        console.log('[Infographic] Parsed blocks:', splitBlocks.length, splitBlocks.map(b => b.substring(0, 50)));
 
         // Update active index to follow the latest block during streaming
         if (isStreamingCode && splitBlocks.length > blocks.length) {
@@ -202,38 +207,61 @@ export const InfographicAgent = forwardRef<AgentRef, AgentProps>(({ content }, r
             }
             return;
         }
-        // infographic.render is fault-tolerant, so we can render during streaming
+
+        // Debug: log current state
+        console.log('[Infographic] Rendering effect triggered:', {
+            hasBlock: !!activeBlock,
+            hasContainer: !!containerRef.current,
+            blockLength: activeBlock?.length,
+            blockPreview: activeBlock?.substring(0, 100)
+        });
 
         // 如果实例不存在，或者容器内容被意外清空，则重新创建
         if (!infographicRef.current) {
-            const instance = new Infographic({
-                container: containerRef.current,
-                width: '100%',
-                height: '100%',
-            });
-            infographicRef.current = instance;
+            try {
+                const instance = new Infographic({
+                    container: containerRef.current,
+                    width: '100%',
+                    height: '100%',
+                });
+                infographicRef.current = instance;
+                console.log('[Infographic] Instance created');
+            } catch (e) {
+                console.error('[Infographic] Failed to create instance:', e);
+                setError(e instanceof Error ? e.message : 'Failed to create infographic instance');
+                return;
+            }
         }
 
         const infographic = infographicRef.current;
 
-        try {
-            setError(null);
+        const renderAsync = async () => {
+            try {
+                setError(null);
 
-            // Wait for icons etc.
-            infographic.render(activeBlock);
+                // Debug: log the content being rendered
+                console.log('[Infographic] Rendering block:', activeBlock.substring(0, 200) + '...');
 
-            // Only report success when not streaming
-            if (!isStreamingCode) {
-                useChatStore.getState().reportSuccess();
+                // AntV Infographic render() is synchronous
+                const result = infographic.render(activeBlock);
+
+                console.log('[Infographic] Render successful:', result);
+
+                // Only report success when not streaming
+                if (!isStreamingCode) {
+                    useChatStore.getState().reportSuccess();
+                }
+            } catch (e) {
+                console.error("[Infographic] Render error:", e);
+                const msg = e instanceof Error ? e.message : "Failed to render infographic";
+                if (!isStreamingCode) {
+                    setError(msg);
+                    useChatStore.getState().reportError(msg);
+                }
             }
-        } catch (e) {
-            console.error("Infographic error", e);
-            const msg = e instanceof Error ? e.message : "Failed to render infographic";
-            if (!isStreamingCode) {
-                setError(msg);
-                useChatStore.getState().reportError(msg);
-            }
-        }
+        };
+
+        renderAsync();
     }, [blocks, activeBlockIndex, isStreamingCode]);
 
     return (
@@ -259,7 +287,7 @@ export const InfographicAgent = forwardRef<AgentRef, AgentProps>(({ content }, r
                 </div>
             ) : (
                 <div className="w-full h-full flex flex-col">
-                    <div ref={containerRef} className="flex-1 w-full h-0" />
+                    <div ref={containerRef} className="flex-1 w-full min-h-0" />
 
                     {blocks.length > 1 && (
                         <div className="h-12 border-t border-slate-100 flex items-center justify-center gap-4 bg-slate-50/50">
