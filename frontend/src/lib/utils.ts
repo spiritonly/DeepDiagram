@@ -40,15 +40,18 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 }
 
 /**
- * Removes <think>...</think> tags and their content from the string.
+ * Removes <think>...<think> tags and their content from the string.
+ * Also removes XML-style tags like <design_concept>, <code>, etc.
  * This is useful for cleaning up output from reasoning models like DeepSeek-R1.
  */
 export function cleanContent(content: string): string {
     if (!content) return '';
-    // Removes <think>...</think> (case insensitive) and handles newlines
+    // Removes <think>...<think> (case insensitive) and handles newlines
     let cleaned = content.replace(/<think>[\s\S]*?<\/think>/gi, '');
     // Also remove partial <think> tag at the end (for streaming)
     cleaned = cleaned.replace(/<think>[\s\S]*$/i, '');
+    // Remove XML-style tags that might be left over from LLM output
+    cleaned = cleaned.replace(/<\/?(?:design_concept|code)[^>]*>/gi, '');
     return cleaned.trim();
 }
 
@@ -66,16 +69,16 @@ export function parseMixedContent(content: string): ContentBlock[] {
     const blocks: ContentBlock[] = [];
 
     // Robustness: Check for missing opening <think> tag
-    // If we see </think> before any <think>, assume the content starts with a thought
+    // If we see <think> before any <think>, assume the content starts with a thought
     const firstClose = content.indexOf('</think>');
-    const firstOpen = content.indexOf('<think>');
+    const firstOpen = content.indexOf('<think');
 
     let processContent = content;
     if (firstClose !== -1 && (firstOpen === -1 || firstClose < firstOpen)) {
-        processContent = '<think>' + content;
+        processContent = '<think' + content;
     }
 
-    const thinkRegex = /<think>([\s\S]*?)<\/think>/gi;
+    const thinkRegex = /<think([\s\S]*?)<\/think>/gi;
     let lastIndex = 0;
     let match;
 
@@ -94,7 +97,7 @@ export function parseMixedContent(content: string): ContentBlock[] {
 
     // 2. Check for remaining partial block (streaming)
     const remaining = processContent.slice(lastIndex);
-    const partialThinkMatch = remaining.match(/<think>([\s\S]*)$/i);
+    const partialThinkMatch = remaining.match(/<think([\s\S]*)$/i);
 
     if (partialThinkMatch) {
         // Add text before the partial block
