@@ -3,14 +3,122 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from langchain_core.messages import HumanMessage, AIMessage
 from app.agents.graph import graph
-from app.core.database import get_session
+from app.core.database import get_session, engine
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.chat import ChatService
+from sqlmodel import select
+from app.models.chat import ChatMessage, ChatSession
 import json
 import re
 from typing import AsyncGenerator
 from app.core.logger import logger
-from datetime import datetime
+from datetime import datetime, timezone
+
+router = APIRouter()
+
+# Helper function for independent session operations
+async def save_message_with_new_session(
+    session_id: int,
+    role: str,
+    content: str,
+    parent_id: int | None = None,
+    steps: list | None = None,
+    agent: str | None = None,
+    images: list | None = None,
+    files: list | None = None,
+    file_context: str | None = None
+) -> ChatMessage | None:
+    """Save a message using an independent database session to avoid conflicts."""
+    async with AsyncSession(engine, expire_on_commit=False) as db:
+        try:
+            turn_index = 0
+            if parent_id and parent_id > 0:
+                parent_statement = select(ChatMessage).where(ChatMessage.id == parent_id)
+                parent_result = await db.exec(parent_statement)
+                parent = parent_result.first()
+                if parent:
+                    turn_index = parent.turn_index + 1
+
+            message = ChatMessage(
+                session_id=session_id,
+                role=role,
+                content=content,
+                images=images,
+                files=files,
+                file_context=file_context,
+                steps=steps,
+                agent=agent,
+                parent_id=parent_id,
+                turn_index=turn_index
+            )
+            db.add(message)
+
+            # Update session updated_at
+            statement = select(ChatSession).where(ChatSession.id == session_id)
+            result = await db.exec(statement)
+            chat_session = result.first()
+            if chat_session:
+                chat_session.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                db.add(chat_session)
+
+            await db.commit()
+            await db.refresh(message)
+            return message
+        except Exception as e:
+            await db.rollback()
+            logger.error(f"Error saving message: {e}")
+            return None
+
+async def update_message_with_new_session(
+    message_id: int,
+    **kwargs
+) -> bool:
+    """Update a message using an independent database session."""
+    async with AsyncSession(engine, expire_on_commit=False) as db:
+        try:
+            statement = select(ChatMessage).where(ChatMessage.id == message_id)
+            result = await db.exec(statement)
+            message = result.first()
+            if message:
+                for key, value in kwargs.items():
+                    if hasattr(message, key):
+                        setattr(message, key, value)
+                db.add(message)
+                await db.commit()
+                await db.refresh(message)
+                return True
+            return False
+        except Exception as e:
+            await db.rollback()
+            logger.error(f"Error updating message: {e}")
+            return False
+
+
+async def create_session_with_new_session(title: str) -> ChatSession | None:
+    """Create a session using an independent database session."""
+    async with AsyncSession(engine, expire_on_commit=False) as db:
+        try:
+            chat_session = ChatSession(title=title)
+            db.add(chat_session)
+            await db.commit()
+            await db.refresh(chat_session)
+            return chat_session
+        except Exception as e:
+            await db.rollback()
+            logger.error(f"Error creating session: {e}")
+            return None
+
+
+async def get_history_with_new_session(session_id: int) -> list:
+    """Get history using an independent database session."""
+    async with AsyncSession(engine, expire_on_commit=False) as db:
+        try:
+            statement = select(ChatMessage).where(ChatMessage.session_id == session_id).order_by(ChatMessage.created_at)
+            result = await db.exec(statement)
+            return result.all()
+        except Exception as e:
+            logger.error(f"Error getting history: {e}")
+            return []
 
 router = APIRouter()
 
@@ -183,10 +291,13 @@ def extract_tag_fields(content: str) -> tuple[str, str]:
     if dc_match:
         design_concept = dc_match.group(1).strip()
 
-    # Extract code
+    # Extract code - strictly between <code> and </code>
     code_match = re.search(r'<code>\s*([\s\S]*?)\s*</code>', content)
     if code_match:
         code = code_match.group(1).strip()
+        # Remove markdown code block fences if present
+        code = re.sub(r'^```\w*\n?', '', code)
+        code = re.sub(r'\n?```$', '', code)
 
     return design_concept, code
 
@@ -210,8 +321,61 @@ def sanitize_drawio_xml(xml_content: str) -> str:
     xml_content = re.sub(r'(<mxGeometry[^>]*>)\s+(</(mxGeometry|mxCell)>)', r'\1\2', xml_content)
     # Clean up multiple newlines
     xml_content = re.sub(r'\n\s*\n\s*\n', '\n\n', xml_content)
+    # Ensure XML ends with </mxfile> and remove any content after that
+    mxfile_end = xml_content.find('</mxfile>')
+    if mxfile_end > 0:
+        xml_content = xml_content[:mxfile_end + len('</mxfile>')]
+    # Also remove any content before <mxfile>
+    mxfile_start = xml_content.find('<mxfile')
+    if mxfile_start > 0:
+        xml_content = xml_content[mxfile_start:]
 
     return xml_content
+
+
+def sanitize_infographic_dsl(dsl_content: str) -> str:
+    """Fix common issues in AntV Infographic DSL generated by LLM."""
+    if not dsl_content or 'infographic' not in dsl_content:
+        return dsl_content
+
+    # Fix icon format: convert slashes to colons for iconify
+    # "icon lucide/rocket" -> "icon lucide:rocket"
+    # "icon mdi:home" -> "icon mdi:home" (keep as is)
+    # "icon shield" -> "icon lucide:shield" (add lucide: prefix)
+    def fix_icon_format(match):
+        indent = match.group(1)  # Preserve indentation
+        icon_value = match.group(2).strip()
+
+        # If already has colon prefix (iconify format), keep as is
+        if ':' in icon_value:
+            return match.group(0)
+
+        # If has slash prefix (lucide/rocket), convert to colon
+        if '/' in icon_value:
+            icon_value = icon_value.replace('/', ':')
+            return f'{indent}icon {icon_value}'
+
+        # Simple keywords like "shield", "leaf" - add lucide: prefix
+        return f'{indent}icon lucide:{icon_value}'
+
+    # Fix icon lines with slash prefixes or space-separated values
+    dsl_content = re.sub(
+        r'^(\s+)icon\s+(\S+)$',
+        fix_icon_format,
+        dsl_content,
+        flags=re.MULTILINE
+    )
+
+    # Fix missing theme value: "theme" or "theme\n" -> "theme light"
+    # Match theme at line start, optionally followed by whitespace and end of line
+    dsl_content = re.sub(r'^(theme)\s*$', r'\1 light', dsl_content, flags=re.MULTILINE)
+    # Also match theme followed by palette or other blocks (theme\n  palette)
+    dsl_content = re.sub(r'^(theme)\s*\n(?=\s+palette)', r'\1 light\n', dsl_content, flags=re.MULTILINE)
+
+    # Fix double hash in palette: "# #73d13d" -> "#73d13d"
+    dsl_content = re.sub(r'#\s+#', '#', dsl_content)
+
+    return dsl_content
 
 
 async def event_generator(request: ChatRequest, db: AsyncSession) -> AsyncGenerator[str, None]:
@@ -220,12 +384,15 @@ async def event_generator(request: ChatRequest, db: AsyncSession) -> AsyncGenera
     # 1. Manage Session
     session_id = request.session_id
     if not session_id:
-        chat_session = await chat_service.create_session(title=request.prompt[:30])
+        chat_session = await create_session_with_new_session(title=request.prompt[:30])
+        if not chat_session:
+            yield f"event: error\ndata: {json.dumps({'message': 'Failed to create session'})}\n\n"
+            return
         session_id = chat_session.id
         yield f"event: session_created\ndata: {json.dumps({'session_id': session_id})}\n\n"
 
     # 2. Load History for context reconstruction
-    all_history = await chat_service.get_history(session_id)
+    all_history = await get_history_with_new_session(session_id)
     history_map = {msg.id: msg for msg in all_history}
 
     # 3. Manage User Message
@@ -236,12 +403,17 @@ async def event_generator(request: ChatRequest, db: AsyncSession) -> AsyncGenera
         last_user_msg_id = request.parent_id
     else:
         # Save new User Message
-        user_msg = await chat_service.add_message(
-            session_id, "user", request.prompt,
+        user_msg = await save_message_with_new_session(
+            session_id=session_id,
+            role="user",
+            content=request.prompt,
+            parent_id=request.parent_id,
             images=request.images,
-            files=request.files,
-            parent_id=request.parent_id
+            files=request.files
         )
+        if not user_msg:
+            yield f"event: error\ndata: {json.dumps({'message': 'Failed to save user message'})}\n\n"
+            return
         last_user_msg_id = user_msg.id
 
     turn_index = 0
@@ -346,7 +518,10 @@ async def event_generator(request: ChatRequest, db: AsyncSession) -> AsyncGenera
 
             # Persist newly generated context to the user message
             if doc_context:
-                await chat_service.update_message(last_user_msg_id, file_context=doc_context)
+                await update_message_with_new_session(
+                    last_user_msg_id,
+                    file_context=doc_context
+                )
 
     # Group messages by turn_index and pick the latest of each
     turn_to_latest = {}
@@ -550,6 +725,11 @@ async def event_generator(request: ChatRequest, db: AsyncSession) -> AsyncGenera
                                     elif evt_type == 'code_end':
                                         # Finalize tool_end with the complete code
                                         final_code = json_parser.code
+                                        # Sanitize content based on agent type BEFORE storing
+                                        if selected_agent == 'drawio':
+                                            final_code = sanitize_drawio_xml(final_code)
+                                        elif selected_agent == 'infographic':
+                                            final_code = sanitize_infographic_dsl(final_code)
                                         accumulated_steps.append({
                                             "type": "tool_end",
                                             "name": f"create_{selected_agent}",
@@ -603,17 +783,21 @@ async def event_generator(request: ChatRequest, db: AsyncSession) -> AsyncGenera
                         yield f"event: tool_code\ndata: {json.dumps({'content': evt_content, 'session_id': session_id})}\n\n"
                     elif evt_type == 'code_end':
                         final_code = json_parser.code
-                        # Sanitize Draw.io XML to remove invalid <Array> elements
+                        # Sanitize content based on agent type
                         if selected_agent == 'drawio':
                             final_code = sanitize_drawio_xml(final_code)
-                        accumulated_steps.append({
-                            "type": "tool_end",
-                            "name": f"create_{selected_agent}",
-                            "content": final_code,
-                            "status": "done",
-                            "timestamp": int(datetime.utcnow().timestamp() * 1000)
-                        })
-                        yield f"event: tool_end\ndata: {json.dumps({'output': final_code, 'session_id': session_id})}\n\n"
+                        elif selected_agent == 'infographic':
+                            final_code = sanitize_infographic_dsl(final_code)
+                        # Only add if not already added
+                        if not any(s.get("type") == "tool_end" for s in accumulated_steps):
+                            accumulated_steps.append({
+                                "type": "tool_end",
+                                "name": f"create_{selected_agent}",
+                                "content": final_code,
+                                "status": "done",
+                                "timestamp": int(datetime.utcnow().timestamp() * 1000)
+                            })
+                            yield f"event: tool_end\ndata: {json.dumps({'output': final_code, 'session_id': session_id})}\n\n"
 
                 # Fallback: If parser didn't extract properly, try full extraction
                 if not json_parser.code and full_response_content:
@@ -627,9 +811,11 @@ async def event_generator(request: ChatRequest, db: AsyncSession) -> AsyncGenera
                                 "status": "done",
                                 "timestamp": int(datetime.utcnow().timestamp() * 1000)
                             })
-                        # Sanitize Draw.io XML to remove invalid <Array> elements
+                        # Sanitize content based on agent type
                         if selected_agent == 'drawio':
                             code = sanitize_drawio_xml(code)
+                        elif selected_agent == 'infographic':
+                            code = sanitize_infographic_dsl(code)
                         accumulated_steps.append({
                             "type": "tool_end",
                             "name": f"create_{selected_agent}",
@@ -641,17 +827,30 @@ async def event_generator(request: ChatRequest, db: AsyncSession) -> AsyncGenera
 
             # 4. Save Assistant Message (Normal completion)
             if full_response_content or accumulated_steps:
-                # For general agent, save full_response_content; for other agents, content is in steps
-                content_to_save = full_response_content if selected_agent == "general" else ""
-                assistant_msg = await chat_service.add_message(
-                    session_id, "assistant",
-                    content_to_save,
+                # For general agent, save full_response_content; for other agents, extract from tool_end
+                if selected_agent == "general":
+                    content_to_save = full_response_content
+                else:
+                    # Extract content from tool_end step
+                    tool_end_step = next((s for s in accumulated_steps if s.get("type") == "tool_end"), None)
+                    content_to_save = tool_end_step.get("content", "") if tool_end_step else ""
+
+                # Debug output
+                tool_end_found = bool(tool_end_step) if selected_agent != "general" else False
+                print(f"DEBUG: agent={selected_agent}, steps={len(accumulated_steps)}, tool_end_found={tool_end_found}, content_len={len(content_to_save)}")
+
+                # Use independent session to avoid conflicts
+                assistant_msg = await save_message_with_new_session(
+                    session_id=session_id,
+                    role="assistant",
+                    content=content_to_save,
+                    parent_id=last_user_msg_id,
                     steps=accumulated_steps,
-                    agent=selected_agent,
-                    parent_id=last_user_msg_id
+                    agent=selected_agent
                 )
-                assistant_msg_saved = True
-                yield f"event: message_created\ndata: {json.dumps({'id': assistant_msg.id, 'role': 'assistant', 'turn_index': assistant_msg.turn_index, 'session_id': session_id})}\n\n"
+                if assistant_msg:
+                    assistant_msg_saved = True
+                    yield f"event: message_created\ndata: {json.dumps({'id': assistant_msg.id, 'role': 'assistant', 'turn_index': assistant_msg.turn_index, 'session_id': session_id})}\n\n"
 
         finally:
             import asyncio
@@ -660,14 +859,17 @@ async def event_generator(request: ChatRequest, db: AsyncSession) -> AsyncGenera
                 error_marker = "\n\n[Generation stopped by user/connection lost]"
                 try:
                     # Use asyncio.shield to prevent the save operation from being cancelled
-                    await asyncio.shield(chat_service.add_message(
-                        session_id, "assistant",
-                        error_marker,
+                    # Use independent session to avoid conflicts
+                    message = await asyncio.shield(save_message_with_new_session(
+                        session_id=session_id,
+                        role="assistant",
+                        content=error_marker,
+                        parent_id=last_user_msg_id,
                         steps=accumulated_steps,
-                        agent=selected_agent,
-                        parent_id=last_user_msg_id
+                        agent=selected_agent
                     ))
-                    logger.info(f"💾 Robust Persistence: Saved partial assistant message for session {session_id}")
+                    if message:
+                        logger.info(f"💾 Robust Persistence: Saved partial assistant message for session {session_id}")
                 except Exception as save_err:
                     logger.error(f"Failed to save partial message: {save_err}")
 
