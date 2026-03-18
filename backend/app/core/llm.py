@@ -8,12 +8,12 @@ def get_llm(model_name: str | None = None, temperature: float = 0.3, api_key: st
     """
 
     max_tokens = settings.MAX_TOKENS
-    
+
     # Use provided overrides if available
     final_api_key = api_key.strip() if (api_key and api_key.strip()) else None
     if final_api_key and final_api_key.startswith("Bearer "):
         final_api_key = final_api_key[7:].strip()
-        
+
     final_base_url = base_url.strip() if (base_url and base_url.strip()) else None
     if final_base_url:
         final_base_url = final_base_url.rstrip("/")
@@ -26,8 +26,12 @@ def get_llm(model_name: str | None = None, temperature: float = 0.3, api_key: st
                 break
 
     final_model = (model_name.strip() if model_name else None) or settings.MODEL_ID
-    
+
     from app.core.logger import logger
+
+    # Debug: log config (hide sensitive info)
+    key_hint = f"{final_api_key[:8]}...{final_api_key[-4:]}" if (final_api_key and len(final_api_key) > 12) else ("None" if not final_api_key else "Too short")
+    logger.info(f"[LLM Config] model={final_model}, base_url={final_base_url}, api_key={key_hint}")
     
     if final_api_key:
         # Determine provider hint for better logging
