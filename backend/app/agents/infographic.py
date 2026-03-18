@@ -169,22 +169,32 @@ def extract_template_from_code(code: str) -> str:
 
 async def select_template(llm, user_request: str) -> str:
     """Step 1: Use LLM to select the best template for the user's needs."""
-    selector_prompt = SystemMessage(content=build_template_selector_prompt())
-    selection_message = HumanMessage(content=f"Select the best template for: {user_request}")
+    from app.core.logger import logger
+    logger.info(f"[Infographic] Selecting template for: {user_request[:50]}...")
+    try:
+        selector_prompt = SystemMessage(content=build_template_selector_prompt())
+        selection_message = HumanMessage(content=f"Select the best template for: {user_request}")
 
-    response = await llm.ainvoke([selector_prompt, selection_message])
-    template_name = response.content.strip()
+        logger.info("[Infographic] Calling LLM for template selection...")
+        response = await llm.ainvoke([selector_prompt, selection_message])
+        template_name = response.content.strip()
+        logger.info(f"[Infographic] Template selected: {template_name}")
 
-    # Validate template name
-    if template_name in ALL_TEMPLATES:
-        return template_name
+        # Validate template name
+        if template_name in ALL_TEMPLATES:
+            return template_name
 
-    # Try to find a matching template
-    for template in ALL_TEMPLATES:
-        if template in template_name or template_name in template:
-            return template
+        # Try to find a matching template
+        for template in ALL_TEMPLATES:
+            if template in template_name or template_name in template:
+                return template
+    except Exception as e:
+        logger.error(f"Error selecting template: {e}")
+        import traceback
+        logger.error(traceback.format_exc())
 
     # Default fallback
+    logger.info("[Infographic] Using default template")
     return "list-row-horizontal-icon-arrow"
 
 
@@ -208,31 +218,47 @@ async def infographic_agent_node(state: AgentState):
             user_request = msg.content
             break
 
-    # Determine template to use
-    if current_code:
-        # If modifying existing code, use the same template
-        template_name = extract_template_from_code(current_code)
-        if not template_name:
-            template_name = await select_template(llm, user_request)
-    else:
-        # Step 1: Select the best template
-        template_name = await select_template(llm, user_request)
-
-    # Step 2: Generate code using template-specific prompt
-    code_prompt = build_code_generator_prompt(template_name)
-    system_content = code_prompt + get_thinking_instructions()
-
-    if current_code:
-        system_content += f"\n\n### CURRENT INFOGRAPHIC CODE\n```\n{current_code}\n```\nApply changes to this code based on the user's request."
-
-    system_prompt = SystemMessage(content=system_content)
-
-    # Stream the response - the graph event handler will parse the JSON
-    full_response = None
-    async for chunk in llm.astream([system_prompt] + messages):
-        if full_response is None:
-            full_response = chunk
+    try:
+        # Determine template to use
+        if current_code:
+            # If modifying existing code, use the same template
+            template_name = extract_template_from_code(current_code)
+            if not template_name:
+                template_name = await select_template(llm, user_request)
         else:
-            full_response += chunk
+            # Step 1: Select the best template
+            template_name = await select_template(llm, user_request)
 
-    return {"messages": [full_response]}
+        # Step 2: Generate code using template-specific prompt
+        code_prompt = build_code_generator_prompt(template_name)
+        system_content = code_prompt + get_thinking_instructions()
+
+        if current_code:
+            system_content += f"\n\n### CURRENT INFOGRAPHIC CODE\n```\n{current_code}\n```\nApply changes to this code based on the user's request."
+
+        system_prompt = SystemMessage(content=system_content)
+
+        # Stream the response - the graph event handler will parse the JSON
+        from app.core.logger import logger
+        logger.info(f"[Infographic] Starting LLM stream with template: {template_name}")
+        full_response = None
+        chunk_count = 0
+        async for chunk in llm.astream([system_prompt] + messages):
+            chunk_count += 1
+            if full_response is None:
+                full_response = chunk
+            else:
+                full_response += chunk
+            if chunk_count % 10 == 0:
+                logger.info(f"[Infographic] Received {chunk_count} chunks...")
+
+        logger.info(f"[Infographic] LLM stream complete. Total chunks: {chunk_count}, Response length: {len(full_response.content) if full_response else 0}")
+        return {"messages": [full_response]}
+    except Exception as e:
+        from app.core.logger import logger
+        logger.error(f"Error in infographic_agent_node: {e}")
+        import traceback
+        logger.error(traceback.format_exc())
+        # Return error message
+        from langchain_core.messages import AIMessage
+        return {"messages": [AIMessage(content=f"<design_concept>Error occurred</design_concept>\n\n<code>infographic list-row-horizontal-icon-arrow\ndata\n  title Error\n  desc {str(e)}\n  lists\n    - label Error\n      desc Failed to generate infographic\n  theme light</code>")]}
