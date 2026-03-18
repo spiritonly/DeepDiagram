@@ -132,7 +132,18 @@ export const CanvasPanel = () => {
                                 : allMessages.filter(m => m.role === 'assistant').slice(-1)[0] || null;
 
                             const getCode = () => {
-                                if (!activeMsg) return '';
+                                if (!activeMsg) {
+                                    console.log('[CanvasPanel] No active message');
+                                    return '';
+                                }
+
+                                console.log('[CanvasPanel] activeMsg:', {
+                                    id: activeMsg.id,
+                                    role: activeMsg.role,
+                                    agent: activeMsg.agent,
+                                    stepsCount: activeMsg.steps?.length,
+                                    steps: activeMsg.steps?.map(s => ({ type: s.type, name: s.name, contentLength: s.content?.length, contentPreview: s.content?.substring(0, 50) }))
+                                });
 
                                 // Mindmap 特殊逻辑：只有 tool_start 后才开始渲染
                                 if (activeAgent === 'mindmap') {
@@ -147,13 +158,12 @@ export const CanvasPanel = () => {
 
                                 // Infographic also supports streaming
                                 if (activeAgent === 'infographic') {
-                                    const hasToolStart = activeMsg.steps?.some(s => s.type === 'tool_start');
-                                    if (!hasToolStart) return '';
-
-                                    const streamingStep = [...(activeMsg.steps || [])].reverse().find(s =>
-                                        (s.type === 'tool_end' || (s.type === 'tool_start' && s.name === 'Result')) && s.content
+                                    // Look for tool_end directly (may not have tool_start in steps)
+                                    const toolEndStep = [...(activeMsg.steps || [])].reverse().find(s =>
+                                        s.type === 'tool_end' && s.content
                                     );
-                                    return streamingStep?.content || '';
+                                    console.log('[CanvasPanel] Found tool_end:', toolEndStep?.name, toolEndStep?.content?.substring(0, 50));
+                                    return toolEndStep?.content || '';
                                 }
 
                                 // 其他 Agent：仅从已完成的 tool_end 步骤提取
@@ -164,6 +174,9 @@ export const CanvasPanel = () => {
                             };
                             const rawContent = getCode();
                             const { code } = processContent(rawContent);
+
+                            console.log('[CanvasPanel] Agent:', activeAgent, 'rawContent length:', rawContent?.length, 'code length:', code?.length);
+                            console.log('[CanvasPanel] Code preview:', code?.substring(0, 100));
 
                             const renderAgent = () => {
                                 if (activeAgent === 'flowchart') return <ErrorBoundary><FlowAgent key={`flow-${renderKey}`} ref={agentRef} content={code} /></ErrorBoundary>;
