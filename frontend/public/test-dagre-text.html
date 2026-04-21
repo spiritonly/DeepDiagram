@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>DAGRE Flowchart Text Test</title>
+    <script src="https://unpkg.com/@antv/infographic@0.2.17/dist/infographic.min.js"></script>
+    <style>
+        body { margin: 0; padding: 20px; font-family: sans-serif; background: #f5f5f5; }
+        .container { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        #container1, #container2 { width: 100%; height: 500px; border: 1px solid #ddd; }
+        .error { color: red; margin-top: 10px; font-size: 12px; }
+        .success { color: green; margin-top: 10px; font-size: 12px; }
+        h2 { margin-top: 0; color: #333; }
+    </style>
+</head>
+<body>
+    <h1>AntV Infographic DAGRE Flowchart - Text Label Debug</h1>
+    
+    <div class="container">
+        <div class="card">
+            <h2>Test 1: Original Format (冒号图标格式)</h2>
+            <div id="container1"></div>
+            <div id="log1"></div>
+        </div>
+        
+        <div class="card">
+            <h2>Test 2: Fixed Format (斜杠图标格式 + 显式主题)</h2>
+            <div id="container2"></div>
+            <div id="log2"></div>
+        </div>
+    </div>
+
+    <script>
+        // Test 1: Original format from your data (with legacy colon format - will be converted)
+        const dsl1 = `infographic relation-dagre-flow-tb-badge-card
+data
+  title 数据质量监控预报预警流程
+  desc 核心新增流程：从实时监测到闭环归档的完整质量监控体系
+  nodes
+    - id A
+      label 实时监测数据
+      icon database
+    - id B
+      label 巡检引擎定时扫描
+      icon clock
+    - id C
+      label 多维度质量评价
+      icon shield
+      desc 到报率/准确性/完整性/异常值
+    - id D
+      label 触发阈值？
+      icon alert-circle
+    - id E
+      label 未触发阈值
+      icon check-circle
+    - id F
+      label 正常记录
+      icon file-text
+    - id G
+      label 按县市/科室定位责任人
+      icon users
+    - id H
+      label 生成告警工单
+      icon alert-triangle
+    - id I
+      label 短信/企业微信/微信推送
+      icon message-square
+    - id J
+      label 责任人确认/处置/反馈
+      icon user-check
+    - id K
+      label 闭环归档 + 绩效统计
+      icon archive
+  relations
+    A --> B
+    B --> C
+    C --> D
+    D -否-> E
+    E --> F
+    D -是-> G
+    D -是-> H
+    G --> I
+    H --> I
+    I --> J
+    J --> K
+theme light
+  palette
+    - #3b82f6
+    - #10b981
+    - #f59e0b
+    - #ef4444`;
+
+        // Test 2: Fixed format with explicit theme
+        const dsl2 = `infographic relation-dagre-flow-tb-badge-card
+theme
+  colorBg #ffffff
+  base.text.fill #333333
+  base.text.font-size 14
+  base.text.font-weight 500
+  palette
+    - #3b82f6
+    - #10b981
+    - #f59e0b
+    - #ef4444
+data
+  title 数据质量监控预报预警流程
+  desc 核心新增流程：从实时监测到闭环归档的完整质量监控体系
+  nodes
+    - id A
+      label 实时监测数据
+      icon database
+    - id B
+      label 巡检引擎定时扫描
+      icon clock
+    - id C
+      label 多维度质量评价
+      icon shield
+      desc 到报率/准确性/完整性/异常值
+    - id D
+      label 触发阈值？
+      icon alert-circle
+    - id E
+      label 未触发阈值
+      icon check-circle
+    - id F
+      label 正常记录
+      icon file-text
+    - id G
+      label 按县市/科室定位责任人
+      icon users
+    - id H
+      label 生成告警工单
+      icon alert-triangle
+    - id I
+      label 短信/企业微信/微信推送
+      icon message-square
+    - id J
+      label 责任人确认/处置/反馈
+      icon user-check
+    - id K
+      label 闭环归档 + 绩效统计
+      icon archive
+  relations
+    A --> B
+    B --> C
+    C --> D
+    D -否-> E
+    E --> F
+    D -是-> G
+    D -是-> H
+    G --> I
+    H --> I
+    I --> J
+    J --> K`;
+
+        function testInfographic(containerId, logId, dsl, testName) {
+            const log = document.getElementById(logId);
+            const container = document.getElementById(containerId);
+            
+            try {
+                // Register resource loader
+                if (AntVInfographic.registerResourceLoader) {
+                    AntVInfographic.registerResourceLoader(async (config) => {
+                        const { data, scene } = config;
+                        console.log(`[Test] Loading resource:`, scene, data);
+
+                        if (scene === 'icon') {
+                            // Convert colon format to slash: "lucide:database" → "lucide/database"
+                            let iconPath = data;
+                            if (iconPath.includes(':')) {
+                                iconPath = iconPath.replace(':', '/');
+                                console.log(`[Icon] Converted: "${data}" → "${iconPath}"`);
+                            }
+                            const url = `https://api.iconify.design/${iconPath}.svg`;
+                            console.log(`[Icon] Loading: ${url}`);
+                            try {
+                                const response = await fetch(url, { referrerPolicy: 'no-referrer' });
+                                if (!response.ok) {
+                                    console.error(`[Icon] HTTP ${response.status}: ${url}`);
+                                    return null;
+                                }
+                                const text = await response.text();
+                                console.log(`[Icon] Loaded: ${data} (${text.length} bytes)`);
+                                return AntVInfographic.loadSVGResource(text);
+                            } catch (e) {
+                                console.error(`[Icon] Error:`, e);
+                                return null;
+                            }
+                        }
+                        return null;
+                    });
+                }
+
+                const infographic = new AntVInfographic.Infographic({
+                    container: container,
+                    width: '100%',
+                    height: '100%',
+                });
+
+                console.log(`[${testName}] Instance created`);
+                console.log(`[${testName}] DSL:`, dsl.substring(0, 200) + '...');
+
+                try {
+                    infographic.render(dsl);
+                    log.innerHTML = `<div class="success">✅ ${testName}: Render successful!</div>`;
+                    console.log(`[${testName}] ✅ Render successful`);
+                    
+                    // Debug: log the parsed options
+                    setTimeout(() => {
+                        const options = infographic.getOptions();
+                        console.log(`[${testName}] Parsed options:`, JSON.stringify(options, null, 2));
+                    }, 1000);
+                    
+                } catch (err) {
+                    log.innerHTML = `<div class="error">❌ ${testName}: Render error: ${err.message}</div>`;
+                    console.error(`[${testName}] ❌ Render error:`, err);
+                }
+            } catch (e) {
+                log.innerHTML = `<div class="error">❌ ${testName}: Setup error: ${e.message}</div>`;
+                console.error(`[${testName}] ❌ Setup error:`, e);
+            }
+        }
+
+        // Run both tests
+        testInfographic('container1', 'log1', dsl1, 'Test1-Original');
+        testInfographic('container2', 'log2', dsl2, 'Test2-Fixed');
+    </script>
+</body>
+</html>

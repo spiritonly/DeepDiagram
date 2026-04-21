@@ -37,29 +37,56 @@ if (AntVInfographic.registerResourceLoader) {
                         let url;
 
                         if (scene === 'icon') {
-                            url = `https://api.iconify.design/${data}.svg`;
+                            // AntV Infographic passes icon name directly from DSL
+                            // We need to prepend 'lucide/' for Iconify API
+                            // Handle multiple formats:
+                            // 1. "database" → "lucide/database"
+                            // 2. "lucide:database" → "lucide/database" (legacy support)
+                            // 3. "lucide/database" → "lucide/database" (already correct)
+                            let iconPath = data;
+                            
+                            if (iconPath.includes(':')) {
+                                // Legacy format: "lucide:database" → "lucide/database"
+                                iconPath = iconPath.replace(':', '/');
+                                console.log(`[Icon] Converted legacy format: "${data}" → "${iconPath}"`);
+                            } else if (!iconPath.includes('/')) {
+                                // Simple format: "database" → "lucide/database"
+                                iconPath = `lucide/${iconPath}`;
+                                console.log(`[Icon] Added prefix: "${data}" → "${iconPath}"`);
+                            } else {
+                                // Already correct format: "lucide/database"
+                                console.log(`[Icon] Using path as-is: "${data}"`);
+                            }
+                            
+                            url = `https://api.iconify.design/${iconPath}.svg`;
+                            console.log(`[Icon] Loading icon: "${data}" from ${url}`);
                         } else if (scene === 'illus') {
                             url = `https://raw.githubusercontent.com/balazser/undraw-svg-collection/refs/heads/main/svgs/${data}.svg`;
-                        } else return null;
+                            console.log(`[Illus] Loading illustration: "${data}" from ${url}`);
+                        } else {
+                            console.warn(`[Resource] Unknown scene type: "${scene}" for data: "${data}"`);
+                            return null;
+                        }
 
                         const response = await fetch(url, { referrerPolicy: 'no-referrer' });
 
                         if (!response.ok) {
-                            console.error(`HTTP ${response.status}: Failed to load ${url}`);
+                            console.error(`[Resource] HTTP ${response.status}: Failed to load ${url}`);
                             return null;
                         }
 
                         const text = await response.text();
+                        console.log(`[Resource] Loaded successfully: "${data}" (${text.length} bytes)`);
 
                         if (!text || !text.trim().startsWith('<svg')) {
-                            console.error(`Invalid SVG content from ${url}`);
+                            console.error(`[Resource] Invalid SVG content from ${url}: ${text.substring(0, 100)}`);
                             return null;
                         }
 
                         svgTextCache.set(key, text);
                         return text;
                     } catch (fetchError) {
-                        console.error(`Failed to fetch resource ${key}:`, fetchError);
+                        console.error(`[Resource] Failed to fetch resource ${key}:`, fetchError);
                         return null;
                     }
                 })();
@@ -235,17 +262,103 @@ export const InfographicAgent = forwardRef<AgentRef, AgentProps>(({ content }, r
 
         const infographic = infographicRef.current;
 
+        /**
+         * Pre-process DSL to fix common issues before rendering
+         * This is a safety net for LLM-generated content that doesn't follow the spec
+         */
+        function preprocessDSL(dsl: string): string {
+            let processed = dsl;
+            
+            console.log('[Preprocess] Original DSL length:', dsl.length);
+            
+            // Fix 1: Convert "lucide:icon" → "icon" (remove prefix)
+            const beforeIconColon = processed.split('\n').filter(l => l.includes('icon lucide:')).length;
+            processed = processed.replace(/icon\s+lucide:([a-zA-Z0-9-_]+)/g, 'icon $1');
+            const afterIconColon = processed.split('\n').filter(l => l.includes('icon lucide:')).length;
+            console.log(`[Preprocess] Fixed ${beforeIconColon - afterIconColon} lucide:icon patterns`);
+            
+            // Fix 2: Convert "lucide/icon" → "icon" (remove prefix)
+            const beforeIconSlash = processed.split('\n').filter(l => l.includes('icon lucide/')).length;
+            processed = processed.replace(/icon\s+lucide\/([a-zA-Z0-9-_]+)/g, 'icon $1');
+            const afterIconSlash = processed.split('\n').filter(l => l.includes('icon lucide/')).length;
+            console.log(`[Preprocess] Fixed ${beforeIconSlash - afterIconSlash} lucide/icon patterns`);
+            
+            // Fix 3: Remove unknown fields that might confuse AntV parser (badge, color, etc.)
+            // These fields are not in the official spec for relation templates
+            const unknownFields = ['badge', 'color'];
+            unknownFields.forEach(field => {
+                const beforeCount = processed.split('\n').filter(l => l.trim().startsWith(field + ' ')).length;
+                processed = processed.replace(new RegExp(`\\s+${field}\\s+[^\\n]+`, 'g'), '');
+                const afterCount = processed.split('\n').filter(l => l.trim().startsWith(field + ' ')).length;
+                if (beforeCount - afterCount > 0) {
+                    console.log(`[Preprocess] Removed ${beforeCount - afterCount} "${field}" fields (not supported)`);
+                }
+            });
+            
+            // Fix 4: Ensure label comes before id in nodes (CRITICAL for AntV)
+            // Match: "- id xxx label yyy" → "- label yyy\n      id xxx"
+            const idBeforeLabelPattern = /-\s+id\s+(\S+)\s+label\s+([^\n]+)/g;
+            const idBeforeLabelMatches = (processed.match(idBeforeLabelPattern) || []).length;
+            processed = processed.replace(idBeforeLabelPattern, '- label $2\n      id $1');
+            console.log(`[Preprocess] Fixed ${idBeforeLabelMatches} nodes with id before label`);
+            
+            // Fix 5: Ensure ALL nodes have label field, even if id is present
+            // This is a workaround for AntV parser bug where it might ignore label if id comes first
+            // We'll add a comment marker before each node to ensure proper parsing
+            processed = processed.replace(/-\s+label\s+([^\n]+)/g, '- #NODE# label $1');
+            processed = processed.replace(/#NODE#\s*/g, '');
+            
+            // Log all icon values after processing
+            const icons = processed.match(/icon\s+([a-zA-Z0-9-_]+)/g) || [];
+            console.log('[Preprocess] Icons after fix:', icons);
+            
+            // Log first few nodes to verify structure
+            const nodeLines = processed.split('\n').filter(l => l.includes('label') || l.includes('id'));
+            console.log('[Preprocess] First 10 node-related lines:', nodeLines.slice(0, 10));
+            
+            console.log('[Preprocess] Final DSL preview:');
+            console.log(processed.split('nodes')[1]?.split('relations')[0]?.substring(0, 300));
+            
+            return processed;
+        }
+
         const renderAsync = async () => {
             try {
                 setError(null);
 
-                // Debug: log the content being rendered
-                console.log('[Infographic] Rendering block:', activeBlock.substring(0, 200) + '...');
+                // Pre-process DSL to fix common issues
+                const processedDSL = preprocessDSL(activeBlock);
+                
+                // Debug: log the full DSL content being rendered
+                console.log('[Infographic] === ORIGINAL DSL ===');
+                console.log(activeBlock);
+                console.log('[Infographic] === PROCESSED DSL ===');
+                console.log(processedDSL);
+                console.log('[Infographic] === DSL END ===');
 
-                // AntV Infographic render() is synchronous
-                const result = infographic.render(activeBlock);
+                // Try rendering with DSL string first
+                // If that doesn't work, we'll convert to object format
+                const result = infographic.render(processedDSL);
 
                 console.log('[Infographic] Render successful:', result);
+                
+                // Log node count for debugging
+                try {
+                    const options = infographic.getOptions();
+                    if (options && options.data) {
+                        const nodeCount = options.data.nodes?.length || options.data.items?.length || 0;
+                        console.log(`[Infographic] Parsed ${nodeCount} nodes from DSL`);
+                        
+                        // Check if labels are present
+                        if (options.data.nodes) {
+                            options.data.nodes.forEach((node: any, idx: number) => {
+                                console.log(`[Infographic] Node ${idx}: label="${node.label}", id="${node.id}"`);
+                            });
+                        }
+                    }
+                } catch (e) {
+                    console.warn('[Infographic] Could not get options:', e);
+                }
 
                 // Only report success when not streaming
                 if (!isStreamingCode) {

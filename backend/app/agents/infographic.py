@@ -232,6 +232,9 @@ async def infographic_agent_node(state: AgentState):
         # Step 2: Generate code using template-specific prompt
         code_prompt = build_code_generator_prompt(template_name)
         system_content = code_prompt + get_thinking_instructions()
+        
+        # Add explicit warning to NOT copy historical format
+        system_content += "\n\n⚠️ CRITICAL WARNING: Do NOT copy icon formats from conversation history. ALWAYS use the format specified in the SYNTAX EXAMPLE above (simple icon names like 'database', NOT 'lucide:database')."
 
         if current_code:
             system_content += f"\n\n### CURRENT INFOGRAPHIC CODE\n```\n{current_code}\n```\nApply changes to this code based on the user's request."

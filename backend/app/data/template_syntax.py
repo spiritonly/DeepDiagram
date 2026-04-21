@@ -114,9 +114,11 @@ COMMON_SYNTAX_RULES = """
 - Arrays: use `-` prefix for each item
 
 ### ICON FORMAT
-- Use icon keywords like: `web`, `cloud`, `brain`, `star`, `flash`, `shield`
-- Or use collection format: `lucide/rocket`, `mdi/account`
-- Common icons: web, cloud, cellphone, brain, star, flash, shield, document, folder, code
+- Use SIMPLE icon names WITHOUT prefix: `cloud`, `database`, `clock`, `shield`, `users`, `archive`
+- ⚠️ CRITICAL: DO NOT use `lucide:xxx` or `lucide/xxx` format - just use the icon name directly
+- ❌ WRONG: `icon lucide:database`, `icon lucide/database`
+- ✅ CORRECT: `icon database`, `icon cloud`, `icon users`
+- Common icons: cloud, database, clock, shield, users, archive, file-text, check-circle, alert-circle, message-square, user-check, play, settings, flag, rocket, brain, star, flash, document, folder, code
 
 ### THEME OPTIONS
 Basic themes:
@@ -147,6 +149,22 @@ theme
     text
       font-family 851tegakizatsu
 ```
+
+Custom theme with explicit text color (RECOMMENDED for flowcharts):
+```
+theme
+  colorBg #ffffff
+  base.text.fill #333333
+  base.text.font-size 14
+  base.text.font-weight 500
+  palette
+    - #3b82f6
+    - #10b981
+    - #f59e0b
+    - #ef4444
+```
+
+⚠️ CRITICAL: Always specify `base.text.fill` with a visible color (dark for light backgrounds, light for dark backgrounds)
 
 Available stylize options: rough (hand-drawn), pattern (pattern fill), linear-gradient, radial-gradient
 
@@ -335,33 +353,41 @@ data
         "description": "Relation templates for flowcharts and relationship diagrams",
         "data_field": "nodes",
         "additional_field": "relations",
-        "syntax_example": """infographic relation-dagre-flow-tb-simple-circle-node
+        "syntax_example": """infographic relation-dagre-flow-tb-badge-card
+theme light
+  palette antv
 data
   title Workflow
   desc System flow
   nodes
-    - id A
-      label Start
-    - id B
-      label Process
-    - id C
-      label End
+    - label Start
+      id A
+      icon play
+    - label Process
+      id B
+      icon settings
+    - label End
+      id C
+      icon flag
   relations
     A --> B
     B --> C
     A -approval-> C""",
-        "item_fields": ["id", "label", "desc", "icon"],
+        "item_fields": ["label", "id", "desc", "icon"],
         "relation_syntax": [
             "A --> B : simple connection (arrow from A to B)",
-            "A -label-> B : labeled connection with edge label",
+            "A -label-> B : labeled connection with edge label (use simple icon names: database, cloud, users)",
             "A -->|label| B : alternative labeled connection syntax",
         ],
         "notes": [
-            "'nodes' defines vertices with 'id' and 'label'",
+            "'nodes' defines vertices with 'label' and 'id' - label is REQUIRED for text to show, id is used in relations",
             "'relations' defines edges between nodes using arrow syntax",
             "Simple graphs can omit 'nodes' if using labels in relations directly",
             "animated variants (relation-dagre-flow-tb-animated-*) have flowing animations",
             "'id' field is required for each node to reference in relations",
+            "⚠️ CRITICAL: Use SIMPLE icon names without prefix: `database` ✅ NOT `lucide:database` ❌",
+            "⚠️ CRITICAL: Always specify theme with base.text.fill for visible text",
+            "⚠️ FIELD ORDER: Put 'label' BEFORE 'id' in nodes (label first, then id)",
         ],
     },
 

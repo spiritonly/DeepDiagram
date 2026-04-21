@@ -31,6 +31,15 @@ services:
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
       - DEEPSEEK_BASE_URL=${DEEPSEEK_BASE_URL}
       - LANGCHAIN_TRACING_V2=false
+      # 明确清除代理变量
+      - HTTP_PROXY=
+      - HTTPS_PROXY=
+      - http_proxy=
+      - https_proxy=
+      - NO_PROXY=
+    volumes:
+      # 挂载本地代码目录，修改立即生效
+      - ./backend/app:/app/app
     ports:
       - "8000:8000"
 
@@ -45,6 +54,9 @@ services:
       - backend
     ports:
       - "80:80"
+    volumes:
+      # 开发模式：挂载 public 目录，方便调试 HTML 文件
+      - ./frontend/public:/usr/share/nginx/html/public:ro
 
   website:
     image: twwch/deepdiagram-website:latest

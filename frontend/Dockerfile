@@ -1,18 +1,6 @@
-# Build stage
-FROM node:20-slim AS build
-WORKDIR /app
-
-# Install dependencies
-COPY package*.json ./
-RUN npm install
-
-# Copy source and build
-COPY . .
-RUN npm run build
-
-# Production stage
+# Production stage - 直接使用本地构建好的文件
 FROM nginx:stable-alpine
-COPY --from=build /app/dist /usr/share/nginx/html
+COPY dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 EXPOSE 80
